@@ -149,38 +149,53 @@ final class Engine {
 
     // ── Lookup helpers ───────────────────────────────────────────────────────
 
-    private func findCombination(_ charsets: [[UInt16]], size: Int, offset: Int = 0) -> Int {
-        for i in 0..<charsets.count {
-            if charsets[i].count != size { continue }
-            var found = true
-            for j in 0..<size {
-                if charsets[i][j] != chr(j + offset) { found = false; break }
-            }
-            if found { return i }
-        }
-        return -1
-    }
-
-    private func isGoodSpelling(_ rimesCharset: [[UInt16]]) -> Bool {
+    private func hasVowel(_ vowel: UInt16) -> Bool {
+        guard index > 0 else { return false }
+    
         calcVowels()
+    
         guard vowelCount > 0 else { return false }
-
-        if vsi > 0 {
-            let found = findCombination(VietnameseTables.beginConsonants, size: vsi, offset: 0)
-            guard found >= 0 else { return false }
-
-            let firstVowel = chr(vsi)
-            // K (index 13) and NGH (index 0): only I, E, Y
-            if (found == 0 || found == 13) &&
-               firstVowel != 73 && firstVowel != 69 && firstVowel != 89 { return false }
-            // NG (index 7): only A, U, O
-            if found == 7 &&
-               firstVowel != 65 && firstVowel != 85 && firstVowel != 79 { return false }
+    
+        for i in vsi...vei {
+            if chr(i) == vowel {
+                return true
+            }
         }
-
-        return findCombination(rimesCharset, size: index - vsi, offset: vsi) > -1
+    
+        return false
     }
-
+    
+    private func canInsertW() -> Bool {
+        guard index > 0 else { return false }
+    
+        calcVowels()
+    
+        guard vowelCount > 0 else { return false }
+    
+        if vowelCount == 1 {
+            return chr(vsi) == 65 || // A
+                   chr(vsi) == 79 || // O
+                   chr(vsi) == 85    // U
+        }
+    
+        guard vsi + 1 <= vei else { return false }
+    
+        let first = chr(vsi)
+        let second = chr(vsi + 1)
+    
+        switch (first, second) {
+        case (85, 79), // UO
+             (85, 65), // UA
+             (85, 73), // UI
+             (85, 85), // UU
+             (79, 73), // OI
+             (79, 65): // OA
+            return true
+    
+        default:
+            return false
+        }
+    }
     private func getCharacterCode(_ data: UInt16) -> UInt16 {
         guard data & Bitmasks.processMask != 0 else { return data }
 
@@ -204,19 +219,44 @@ final class Engine {
     // ── Mark operations ──────────────────────────────────────────────────────
 
     private func removeMark(_ charCode: UInt16) {
-        calcVowels()
-        calcMarkPosition()
-        if vowelCount > 0 && typingWord[vsm] & Bitmasks.markMask != 0 {
-            typingWord[vsm] &= ~Bitmasks.markMask
-            hCode = .willProcess
-            for i in vsm..<index { hookState.charData[i - vsm] = ord(i) }
-            hNCC = index - vsm
-            hBPC = index - vsm
-            // remove the mark key from history
-            stateIndex -= 1 + (isMarkKey(typingKeys[stateIndex - 2]) ? 1 : 0)
-        } else {
+        guard index > 0 else {
             addToTypingWord(charCode)
+            return
         }
+    
+        calcVowels()
+    
+        guard vowelCount > 0 else {
+            addToTypingWord(charCode)
+            return
+        }
+    
+        calcMarkPosition()
+    
+        guard typingWord[vsm] & Bitmasks.markMask != 0 else {
+            addToTypingWord(charCode)
+            return
+        }
+    
+        typingWord[vsm] &= ~Bitmasks.markMask
+    
+        hCode = .willProcess
+    
+        for i in vsm..<index {
+            hookState.charData[i - vsm] = ord(i)
+        }
+    
+        hNCC = index - vsm
+        hBPC = index - vsm
+    
+        var removedKeys = 1
+    
+        if stateIndex >= 2 &&
+           isMarkKey(typingKeys[stateIndex - 2]) {
+            removedKeys += 1
+        }
+    
+        stateIndex = max(index, stateIndex - removedKeys)
     }
 
     private func isMarkKey(_ k: UInt16) -> Bool {
@@ -244,46 +284,89 @@ final class Engine {
         hBPC = index - vsm
     }
 
-    private func isLimitedMark() -> Bool {
-        let last = chr(index - 1)
-        return last == 84 || last == 67 || last == 80 || // T C P
-               (last == 72 && chr(index - 2) == 67)       // CH
-    }
-
     private func processMark(_ charCode: UInt16) {
-        if isGoodSpelling(VietnameseTables.rimesForMark) {
-            switch charCode & Bitmasks.capMask {
-            case 83: insertMark(Bitmasks.mark1Mask); return  // S → sắc
-            case 70:                                          // F → huyền
-                if !isLimitedMark() { insertMark(Bitmasks.mark2Mask); return }
-            case 82:                                          // R → hỏi
-                if !isLimitedMark() { insertMark(Bitmasks.mark3Mask); return }
-            case 88:                                          // X → ngã
-                if !isLimitedMark() { insertMark(Bitmasks.mark4Mask); return }
-            case 74: insertMark(Bitmasks.mark5Mask); return  // J → nặng
-            default: break
-            }
+        guard index > 0 else {
+            addToTypingWord(charCode)
+            return
         }
-        addToTypingWord(charCode)
+    
+        calcVowels()
+    
+        guard vowelCount > 0 else {
+            addToTypingWord(charCode)
+            return
+        }
+    
+        let mark: UInt16
+    
+        switch charCode & Bitmasks.capMask {
+        case 83: // S
+            mark = Bitmasks.mark1Mask
+    
+        case 70: // F
+            mark = Bitmasks.mark2Mask
+    
+        case 82: // R
+            mark = Bitmasks.mark3Mask
+    
+        case 88: // X
+            mark = Bitmasks.mark4Mask
+    
+        case 74: // J
+            mark = Bitmasks.mark5Mask
+    
+        default:
+            addToTypingWord(charCode)
+            return
+        }
+    
+        insertMark(mark)
     }
 
     // ── D insertion (Đ) ──────────────────────────────────────────────────────
 
     private func insertD(_ charCode: UInt16) {
-        if chr(0) == 68 && (index == 1 || isGoodSpelling(VietnameseTables.rimesForMark)) {
-            if typingWord[0] & Bitmasks.toneMask != 0 {
-                typingWord[0] &= ~Bitmasks.toneMask
-                hCode = .restore
-            } else {
-                typingWord[0] |= Bitmasks.toneMask
-                hCode = .willProcess
-            }
-            for i in 0..<index { hookState.charData[i] = ord(i) }
-            hNCC = index; hBPC = index
+        guard index > 0 else {
+            addToTypingWord(charCode)
             return
         }
-        addToTypingWord(charCode)
+    
+        // Find the first D in the current word.
+        var target: Int?
+    
+        for i in 0..<index {
+            if chr(i) == 68 {
+                target = i
+                break
+            }
+        }
+    
+        guard let pos = target else {
+            addToTypingWord(charCode)
+            return
+        }
+    
+        if typingWord[pos] & Bitmasks.toneMask != 0 {
+            // Đ -> D
+            typingWord[pos] &= ~Bitmasks.toneMask
+            hCode = .restore
+        } else {
+            // D -> Đ
+            typingWord[pos] |= Bitmasks.toneMask
+            hCode = .willProcess
+        }
+    
+        // Replace the suffix starting at the modified D.
+        let count = index - pos
+    
+        for i in pos..<index {
+            hookState.charData[i - pos] = ord(i)
+        }
+    
+        hNCC = count
+        hBPC = count
     }
+
 
     // ── Tone insertion (A / O / E) ────────────────────────────────────────────
 
@@ -366,33 +449,67 @@ final class Engine {
     // ── Standalone W ─────────────────────────────────────────────────────────
 
     private func processStandalone(_ charCode: UInt16) {
-        // W typed at start of syllable → becomes Ư/ư placeholder
-        if (charCode == 87 || charCode == 119) &&   // W or w
-           (index == 0 || findCombination(VietnameseTables.beginConsonants, size: index, offset: 0) > -1) {
-            hCode = .willProcess
-            let base: UInt16 = charCode == 87 ? 85 : 117  // W→U, w→u
-            typingWord[index] = base | Bitmasks.tonewMask | Bitmasks.standaloneMask
-            hookState.charData[hNCC] = ord(index)
-            hNCC += 1
-            index += 1
+        let key = charCode & Bitmasks.capMask
+    
+        guard key == 87 else {
+            addToTypingWord(charCode)
             return
         }
-        addToTypingWord(charCode)
+    
+        // Standalone W is allowed at the beginning,
+        // or after consonants when there is no vowel group.
+        if index > 0 {
+            calcVowels()
+    
+            if vowelCount > 0 {
+                addToTypingWord(charCode)
+                return
+            }
+        }
+    
+        hCode = .willProcess
+    
+        let base: UInt16 = charCode == 87 ? 85 : 117
+    
+        typingWord[index] =
+            base |
+            Bitmasks.tonewMask |
+            Bitmasks.standaloneMask
+    
+        hookState.charData[hNCC] = ord(index)
+    
+        hNCC += 1
+        index += 1
     }
 
     // ── Tone processing (A / O / E / W) ─────────────────────────────────────
 
     private func processTone(_ charCode: UInt16) {
-        let key = charCode & Bitmasks.capMask
-        if let rimes = VietnameseTables.rimesForTone[key], isGoodSpelling(rimes) {
-            if charCode == 87 || charCode == 119 {  // W/w
-                insertW(charCode)
-            } else {
-                insertAOE(key)
-            }
+        guard index > 0 else {
+            processStandalone(charCode)
             return
         }
-        processStandalone(charCode)
+    
+        let key = charCode & Bitmasks.capMask
+    
+        switch key {
+        case 65, 69, 79: // A, E, O
+            if hasVowel(key) {
+                insertAOE(key)
+            } else {
+                addToTypingWord(charCode)
+            }
+    
+        case 87: // W
+            if canInsertW() {
+                insertW(charCode)
+            } else {
+                processStandalone(charCode)
+            }
+    
+        default:
+            addToTypingWord(charCode)
+        }
     }
 
     // ── Restore typing (Option+ESC) ───────────────────────────────────────────
